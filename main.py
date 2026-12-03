@@ -1,0 +1,740 @@
+"""
+SKY RUSH  -  파이썬 점프맵(오비) 게임  (Pygame 2D 플랫폼 - 웹/데스크톱 겸용)
+
+로컬 실행:  python main.py
+웹 빌드:    pip install pygbag && pygbag --build main.py
+"""
+import asyncio
+import json
+import math
+import os
+import random
+
+import pygame
+
+# ----------------------------------------------------------------- 설정
+W, H = 900, 520
+FPS = 60
+GRAVITY = 0.6
+JUMP_POWER = -13
+MOVE_SPEED = 5
+MAX_FALL = 15
+COYOTE_FRAMES = 6      # 발판에서 떨어진 직후에도 점프 가능한 프레임
+BUFFER_FRAMES = 6      # 착지 직전에 눌러도 점프되는 프레임
+SAVE_FILE = "python_obby_best.json"  # 웹 브라우저 호환을 위해 상대 경로 사용
+
+SKY_TOP = (120, 190, 255)
+SKY_BOTTOM = (210, 235, 255)
+GROUND_COLOR = (90, 170, 90)
+MOVING_COLOR = (80, 130, 220)
+LAVA_COLOR = (230, 70, 40)
+FLAG_OFF = (200, 200, 200)
+FLAG_ON = (60, 200, 90)
+GOAL_COLOR = (255, 205, 40)
+PLAYER_COLOR = (255, 120, 60)
+
+# ----------------------------------------------------------------- 캐릭터 꾸미기
+SKIN = (243, 201, 160)
+PANTS = (47, 60, 92)
+GLASSES_NAMES = [("없음", "None"), ("둥근 안경", "Round"), ("네모 안경", "Square"), ("선글라스", "Shades")]
+CLOTH_NAMES = [("티셔츠", "Tee"), ("줄무늬", "Striped"), ("후드", "Hoodie"), ("정장", "Suit")]
+COLOR_LIST = [((255, 120, 60), ("주황", "Orange")), ((232, 80, 58), ("빨강", "Red")),
+              ((242, 207, 58), ("노랑", "Yellow")), ((63, 181, 107), ("초록", "Green")),
+              ((59, 123, 232), ("파랑", "Blue")), ((138, 92, 214), ("보라", "Purple")),
+              ((43, 47, 58), ("검정", "Black"))]
+DEFAULT_LOOK = [0, 0, 0]   # [안경 번호, 옷 종류 번호, 옷 색 번호]
+LOOK_SIZES = [len(GLASSES_NAMES), len(CLOTH_NAMES), len(COLOR_LIST)]
+
+
+def shade_color(c, k):
+    return tuple(max(0, min(255, int(v * (1 + k)))) for v in c)
+
+
+def draw_character(surf, ox, oy, s, look):
+    """28x36 크기 캐릭터를 (ox, oy)에 s배 확대해 그린다. look = [안경, 옷 종류, 옷 색]."""
+    g_i, c_i, k_i = look
+    col = COLOR_LIST[k_i][0]
+    dark = shade_color(col, -0.25)
+    light = shade_color(col, 0.5)
+    ink = (34, 34, 34)
+    lw = max(1, int(s * 0.6))
+
+    def R(x, y, w, h, color, r=0, width=0):
+        pygame.draw.rect(surf, color, (round(ox + x * s), round(oy + y * s), round(w * s), round(h * s)),
+                         width, border_radius=round(r * s))
+
+    def P(pts, color):
+        pygame.draw.polygon(surf, color, [(ox + x * s, oy + y * s) for x, y in pts])
+
+    # 다리, 신발, 팔(피부)
+    R(7, 26, 6, 8, PANTS)
+    R(15, 26, 6, 8, PANTS)
+    R(7, 34, 6, 2, (32, 36, 46))
+    R(15, 34, 6, 2, (32, 36, 46))
+    R(0, 14, 4, 11, SKIN, 1)
+    R(24, 14, 4, 11, SKIN, 1)
+
+    # 옷: 소매 + 몸통
+    sleeve_h = 10 if c_i in (2, 3) else 5
+    R(0, 14, 4, sleeve_h, col, 1)
+    R(24, 14, 4, sleeve_h, col, 1)
+    R(4, 14, 20, 12, col, 1)
+    if c_i == 1:        # 줄무늬
+        for y in (16, 20, 24):
+            R(4, y, 20, 2, light)
+    elif c_i == 2:      # 후드
+        R(8, 13, 12, 3, dark, 1)
+        R(9, 21, 10, 4, dark, 1)
+    elif c_i == 3:      # 정장
+        P([(11, 14), (17, 14), (14, 20)], (250, 250, 250))
+        P([(13, 15), (15, 15), (15, 19), (14, 21), (13, 19)], (214, 58, 58))
+        pygame.draw.line(surf, dark, (ox + 11 * s, oy + 14 * s), (ox + 14 * s, oy + 20 * s), lw)
+        pygame.draw.line(surf, dark, (ox + 17 * s, oy + 14 * s), (ox + 14 * s, oy + 20 * s), lw)
+
+    # 머리, 눈, 입
+    R(7, 0, 14, 13, SKIN, 3)
+    for ex in (11, 17):
+        pygame.draw.circle(surf, ink, (round(ox + ex * s), round(oy + 6 * s)), max(1, round(1.1 * s)))
+    pygame.draw.lines(surf, ink, False,
+                      [(ox + 11.5 * s, oy + 9.5 * s), (ox + 14 * s, oy + 10.8 * s), (ox + 16.5 * s, oy + 9.5 * s)], lw)
+
+    # 안경
+    if g_i == 1:        # 둥근 안경
+        for ex in (11, 17):
+            pygame.draw.circle(surf, ink, (round(ox + ex * s), round(oy + 6 * s)), max(2, round(2.8 * s)), lw)
+    elif g_i == 2:      # 네모 안경
+        R(8, 3.6, 5.6, 5, ink, 0.8, lw)
+        R(14.4, 3.6, 5.6, 5, ink, 0.8, lw)
+    elif g_i == 3:      # 선글라스
+        R(8, 3.6, 5.6, 5, (27, 27, 34), 0.8)
+        R(14.4, 3.6, 5.6, 5, (27, 27, 34), 0.8)
+        pygame.draw.line(surf, (255, 255, 255), (ox + 9 * s, oy + 4.8 * s), (ox + 11 * s, oy + 4.8 * s), lw)
+        pygame.draw.line(surf, (255, 255, 255), (ox + 15.4 * s, oy + 4.8 * s), (ox + 17.4 * s, oy + 4.8 * s), lw)
+
+
+# ----------------------------------------------------------------- 스테이지 데이터
+def make_levels():
+    G = 420
+    levels = []
+
+    levels.append(dict(
+        name="Stage 1",
+        start=(60, 360),
+        platforms=[(0, G, 320, 100), (430, G, 250, 100), (790, G, 220, 100),
+                   (1120, G - 40, 260, 140), (1500, G, 300, 100), (1900, G, 300, 100)],
+        moving=[],
+        lava=[(1600, G - 12, 60, 12)],
+        checkpoints=[(1180, G - 40 - 50)],
+        goal=(2100, G - 70),
+    ))
+
+    levels.append(dict(
+        name="Stage 2",
+        start=(60, 360),
+        platforms=[(0, G, 260, 100), (390, G - 30, 110, 20), (620, G - 60, 110, 20),
+                   (1100, G - 60, 160, 20), (1400, G - 20, 120, 20), (1640, G - 50, 120, 20),
+                   (1900, G, 400, 100)],
+        moving=[(780, G - 60, 110, 20, 90, 0, 0.03, 0.0),
+                (1260, G - 40, 100, 20, 0, 50, 0.035, 0.0)],
+        lava=[(260, 490, 1640, 40)],
+        checkpoints=[(1130, G - 60 - 50)],
+        goal=(2200, G - 70),
+    ))
+
+    levels.append(dict(
+        name="Stage 3",
+        start=(60, 360),
+        platforms=[(0, G, 250, 100), (330, G, 300, 100), (760, G - 40, 120, 20),
+                   (1040, G - 80, 140, 20), (1330, G - 40, 300, 100), (1780, G, 250, 100),
+                   (2180, G - 30, 120, 20), (2420, G, 360, 100)],
+        moving=[(1180, G - 120, 100, 20, 0, 70, 0.04, 1.0),
+                (1950, G - 90, 100, 20, 80, 0, 0.04, 0.0)],
+        lava=[(430, G - 12, 90, 12), (1480, G - 40 - 12, 80, 12), (250, 490, 80, 40),
+              (630, 490, 1500, 40)],
+        checkpoints=[(1380, G - 40 - 50), (1830, G - 50)],
+        goal=(2680, G - 70),
+    ))
+
+    levels.append(dict(
+        name="Stage 4",
+        start=(60, 360),
+        platforms=[(0, G, 240, 100), (400, G - 40, 70, 20), (620, G - 90, 70, 20),
+                   (860, G - 40, 70, 20), (1120, G - 100, 80, 20), (1380, G - 60, 70, 20),
+                   (1660, G, 200, 100), (1990, G - 50, 70, 20), (2250, G - 100, 70, 20),
+                   (2500, G - 50, 300, 100)],
+        moving=[(1220, G - 20, 80, 20, 0, 60, 0.05, 0.0),
+                (1780, G - 90, 80, 20, 70, 0, 0.05, 2.0)],
+        lava=[(240, 490, 1420, 40), (1860, 490, 640, 40), (1790, G - 12, 50, 12)],
+        checkpoints=[(1700, G - 50), (2540, G - 100)],
+        goal=(2720, G - 120),
+    ))
+
+    levels.append(dict(
+        name="Stage 5",
+        start=(60, 360),
+        platforms=[(0, G, 220, 100), (360, G - 50, 80, 20), (590, G - 100, 80, 20),
+                   (850, G - 50, 90, 20), (1260, G - 90, 80, 20), (1500, G - 40, 220, 100),
+                   (1900, G - 90, 70, 20), (2150, G - 40, 70, 20), (2680, G, 280, 100),
+                   (3100, G - 60, 70, 20), (3360, G, 400, 100)],
+        moving=[(1040, G - 70, 90, 20, 70, 0, 0.05, 0.0),
+                (1660 + 60, G - 120, 80, 20, 0, 80, 0.05, 0.5),
+                (2330, G - 70, 90, 20, 100, 0, 0.055, 0.0),
+                (2520, G - 120, 80, 20, 0, 60, 0.06, 1.0)],
+        lava=[(220, 490, 1280, 40), (1720, 490, 960, 40), (2960, 490, 400, 40),
+              (1640, G - 52, 50, 12)],
+        checkpoints=[(1560, G - 40 - 50), (2720, G - 50)],
+        goal=(3660, G - 70),
+    ))
+    return levels
+
+
+# ----------------------------------------------------------------- 오브젝트
+class Platform:
+    def __init__(self, x, y, w, h, move=None):
+        self.rect = pygame.Rect(x, y, w, h)
+        self.base = (x, y)
+        self.move = move
+        self.dx = 0
+        self.dy = 0
+
+    def update(self, t):
+        if not self.move:
+            return
+        ax, ay, speed, phase = self.move
+        old_x, old_y = self.rect.x, self.rect.y
+        s = math.sin(t * speed + phase)
+        self.rect.x = round(self.base[0] + ax * s)
+        self.rect.y = round(self.base[1] + ay * s)
+        self.dx = self.rect.x - old_x
+        self.dy = self.rect.y - old_y
+
+
+class Player:
+    def __init__(self, pos):
+        self.rect = pygame.Rect(pos[0], pos[1], 28, 36)
+        self.y = float(self.rect.y)
+        self.vy = 0.0
+        self.on_ground = False
+        self.ground = None
+        self.coyote = 0
+        self.buffer = 0
+
+    def respawn(self, pos):
+        self.rect.topleft = pos
+        self.y = float(self.rect.y)
+        self.vy = 0.0
+        self.ground = None
+        self.on_ground = False
+
+    def update(self, keys, platforms):
+        if self.ground is not None and self.ground.move:
+            self.rect.x += self.ground.dx
+            self.rect.y += self.ground.dy
+            self.y = float(self.rect.y)
+
+        direction = 0
+        if keys[pygame.K_LEFT] or keys[pygame.K_a]:
+            direction -= 1
+        if keys[pygame.K_RIGHT] or keys[pygame.K_d]:
+            direction += 1
+
+        self.rect.x += direction * MOVE_SPEED
+        for p in platforms:
+            if self.rect.colliderect(p.rect):
+                if direction > 0:
+                    self.rect.right = p.rect.left
+                elif direction < 0:
+                    self.rect.left = p.rect.right
+        if self.rect.left < 0:
+            self.rect.left = 0
+
+        if self.coyote > 0:
+            self.coyote -= 1
+        if self.buffer > 0:
+            self.buffer -= 1
+        if keys[pygame.K_SPACE] or keys[pygame.K_UP] or keys[pygame.K_w]:
+            if self.buffer == 0 and not getattr(self, "_held", False):
+                self.buffer = BUFFER_FRAMES
+            self._held = True
+        else:
+            self._held = False
+            if self.vy < -4:
+                self.vy = -4
+        if self.buffer > 0 and self.coyote > 0:
+            self.vy = JUMP_POWER
+            self.buffer = 0
+            self.coyote = 0
+
+        self.vy = min(self.vy + GRAVITY, MAX_FALL)
+        self.y += self.vy
+        self.rect.y = round(self.y)
+        self.on_ground = False
+        self.ground = None
+        for p in platforms:
+            if self.rect.colliderect(p.rect):
+                if self.vy > 0:
+                    self.rect.bottom = p.rect.top
+                    self.on_ground = True
+                    self.ground = p
+                elif self.vy < 0:
+                    self.rect.top = p.rect.bottom
+                self.vy = 0
+                self.y = float(self.rect.y)
+        if self.on_ground:
+            self.coyote = COYOTE_FRAMES
+
+
+class Stage:
+    def __init__(self, data):
+        self.name = data["name"]
+        self.start = data["start"]
+        self.platforms = [Platform(*p) for p in data["platforms"]]
+        for m in data["moving"]:
+            x, y, w, h, ax, ay, speed, phase = m
+            self.platforms.append(Platform(x, y, w, h, move=(ax, ay, speed, phase)))
+        self.lava = [pygame.Rect(*r) for r in data["lava"]]
+        self.checkpoints = [pygame.Rect(x, y, 20, 50) for x, y in data["checkpoints"]]
+        self.active = [False] * len(self.checkpoints)
+        self.goal = pygame.Rect(data["goal"][0], data["goal"][1], 40, 70)
+        self.spawn = self.start
+        self.width = max(p.rect.right for p in self.platforms) + 300
+
+
+# ----------------------------------------------------------------- 유틸
+def load_data():
+    try:
+        with open(SAVE_FILE, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        best = data.get("best")
+        ghosts = data.get("ghosts", [])
+        if not isinstance(ghosts, list):
+            ghosts = []
+        look = data.get("look", DEFAULT_LOOK)
+        if (not isinstance(look, list) or len(look) != 3
+                or any(not isinstance(v, int) or not 0 <= v < n for v, n in zip(look, LOOK_SIZES))):
+            look = DEFAULT_LOOK[:]
+        return best, ghosts, look
+    except Exception:
+        return None, [], DEFAULT_LOOK[:]
+
+
+def save_data(seconds, ghosts, look):
+    try:
+        with open(SAVE_FILE, "w", encoding="utf-8") as f:
+            json.dump({"best": None if seconds is None else round(seconds, 2),
+                       "ghosts": ghosts, "look": look}, f)
+    except Exception:
+        pass
+
+
+def fmt_time(sec):
+    m, s = divmod(sec, 60)
+    return f"{int(m):02d}:{s:05.2f}"
+
+
+def draw_sky(screen):
+    for y in range(0, H, 4):
+        k = y / H
+        color = tuple(int(SKY_TOP[i] + (SKY_BOTTOM[i] - SKY_TOP[i]) * k) for i in range(3))
+        pygame.draw.rect(screen, color, (0, y, W, 4))
+
+
+def draw_text(screen, font, text, pos, color=(255, 255, 255), center=False, shadow=True):
+    img = font.render(text, True, color)
+    rect = img.get_rect()
+    if center:
+        rect.center = pos
+    else:
+        rect.topleft = pos
+    if shadow:
+        sh = font.render(text, True, (30, 30, 50))
+        screen.blit(sh, rect.move(2, 2))
+    screen.blit(img, rect)
+
+
+# ----------------------------------------------------------------- 메인
+GAME_TITLE = "SKY RUSH"
+MENU_ITEMS = [("게임 시작", "Start"), ("캐릭터 꾸미기", "Customize"),
+              ("조작법 보기", "Controls"), ("게임 종료", "Quit")]
+HELP_BACK = pygame.Rect(W // 2 - 110, 425, 220, 56)
+
+
+def menu_rects():
+    return [pygame.Rect(W // 2 - 165, 205 + i * 68, 330, 54) for i in range(len(MENU_ITEMS))]
+
+
+def custom_rects():
+    rows = [pygame.Rect(400, 150 + i * 75, 380, 58) for i in range(3)]
+    rows.append(pygame.Rect(400, 372, 380, 46))
+    rows.append(pygame.Rect(400, 428, 380, 46))
+    return rows
+
+
+def draw_menu_button(screen, font, rect, text, selected):
+    if selected:
+        r = rect.inflate(16, 8)
+        pygame.draw.rect(screen, (247, 172, 28), r, border_radius=14)
+        pygame.draw.rect(screen, (255, 255, 255), r, 3, border_radius=14)
+        color = (35, 28, 18)
+        cy = r.centery
+        pygame.draw.polygon(screen, color, [(r.x + 30, cy - 9), (r.x + 30, cy + 9), (r.x + 46, cy)])
+        pygame.draw.polygon(screen, color, [(r.right - 30, cy - 9), (r.right - 30, cy + 9), (r.right - 46, cy)])
+    else:
+        r = rect
+        pygame.draw.rect(screen, (40, 70, 105), r, border_radius=12)
+        color = (255, 255, 255)
+    img = font.render(text, True, color)
+    screen.blit(img, img.get_rect(center=r.center))
+
+
+def draw_button(screen, font, rect, text, selected):
+    if selected:
+        pygame.draw.rect(screen, (255, 255, 255), rect, border_radius=14)
+        pygame.draw.rect(screen, (59, 109, 240), rect, 4, border_radius=14)
+        color = (25, 35, 60)
+    else:
+        pygame.draw.rect(screen, (214, 224, 242), rect, border_radius=14)
+        color = (75, 85, 105)
+    img = font.render(text, True, color)
+    screen.blit(img, img.get_rect(center=rect.center))
+
+
+# [수정 1] 웹(Pygbag) 지원을 위한 async def 선언
+async def main():
+    pygame.init()
+    screen = pygame.display.set_mode((W, H))
+    pygame.display.set_caption(GAME_TITLE)
+    clock = pygame.time.Clock()
+
+    # 저장소에 올린 font.ttf를 먼저 찾고, 없으면 PC 기본 한글 폰트 탐색
+    font_path = "font.ttf" if os.path.exists("NanumSquareRoundR.ttf") else pygame.font.match_font(
+        "malgungothic,applegothic,nanumgothic,notosanscjkkr,notosanskr"
+    )
+    korean = font_path is not None
+
+    big = pygame.font.Font(font_path, 56)
+    mid = pygame.font.Font(font_path, 30)
+    title_font = pygame.font.Font(font_path, 78)
+    title_font.set_bold(True)
+    btn_font = pygame.font.Font(font_path, 28)
+    btn_font.set_bold(True)
+    small = pygame.font.Font(font_path, 22)
+
+    def tr(ko, en):
+        return ko if korean else en
+
+    levels_data = make_levels()
+    best, best_ghosts, look = load_data()
+
+    state = "menu"
+    stage_idx = 0
+    stage = None
+    player = None
+    deaths = 0
+    total_time = 0.0
+    stage_frames = 0
+    clear_timer = 0
+    frame_t = 0
+    new_record = False
+    rec = []
+    run_ghosts = []
+    show_ghost = True
+    custom_row = 0
+    menu_sel = 0
+
+    def start_stage(idx, keep_progress=True):
+        nonlocal stage, player, stage_frames, frame_t, rec
+        stage = Stage(levels_data[idx])
+        player = Player(stage.start)
+        stage_frames = 0
+        frame_t = 0
+        rec = []
+
+    def die():
+        nonlocal deaths
+        deaths += 1
+        player.respawn(stage.spawn)
+
+    def begin_game():
+        nonlocal stage_idx, deaths, total_time, new_record, run_ghosts, state
+        stage_idx, deaths, total_time, new_record = 0, 0, 0.0, False
+        run_ghosts = []
+        start_stage(0)
+        state = "play"
+
+    def finish_custom():
+        nonlocal state
+        save_data(best, best_ghosts, look)
+        state = "menu"
+
+    def randomize_look():
+        look[:] = [random.randrange(n) for n in LOOK_SIZES]
+
+    def open_menu_item(i):
+        nonlocal state, custom_row, running
+        if i == 0:
+            begin_game()
+        elif i == 1:
+            custom_row = 0
+            state = "custom"
+        elif i == 2:
+            state = "help"
+        else:
+            running = False
+
+    running = True
+    while running:
+        clock.tick(FPS)
+        for event in pygame.event.get():
+            if event.type == pygame.QUIT:
+                running = False
+
+            elif event.type == pygame.MOUSEMOTION:
+                if state == "menu":
+                    for i, r in enumerate(menu_rects()):
+                        if r.collidepoint(event.pos):
+                            menu_sel = i
+                elif state == "custom":
+                    for i, r in enumerate(custom_rects()):
+                        if r.collidepoint(event.pos):
+                            custom_row = i
+
+            elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
+                if state == "menu":
+                    for i, r in enumerate(menu_rects()):
+                        if r.collidepoint(event.pos):
+                            menu_sel = i
+                            open_menu_item(i)
+                            break
+                elif state == "custom":
+                    for i, r in enumerate(custom_rects()):
+                        if r.collidepoint(event.pos):
+                            custom_row = i
+                            if i == 4:
+                                finish_custom()
+                            elif i == 3:
+                                randomize_look()
+                            else:
+                                step = -1 if event.pos[0] < r.x + 250 else 1
+                                look[i] = (look[i] + step) % LOOK_SIZES[i]
+                            break
+                elif state == "help":
+                    if HELP_BACK.collidepoint(event.pos):
+                        state = "menu"
+
+            elif event.type == pygame.KEYDOWN:
+                if event.key == pygame.K_ESCAPE:
+                    if state == "custom":
+                        finish_custom()
+                    elif state in ("play", "help"):
+                        state = "menu"
+                    else:
+                        running = False
+                elif state == "menu":
+                    if event.key in (pygame.K_UP, pygame.K_w):
+                        menu_sel = (menu_sel - 1) % len(MENU_ITEMS)
+                    elif event.key in (pygame.K_DOWN, pygame.K_s):
+                        menu_sel = (menu_sel + 1) % len(MENU_ITEMS)
+                    elif event.key in (pygame.K_RETURN, pygame.K_SPACE):
+                        open_menu_item(menu_sel)
+                elif state == "help":
+                    if event.key in (pygame.K_RETURN, pygame.K_SPACE, pygame.K_BACKSPACE):
+                        state = "menu"
+                elif state == "win":
+                    if event.key in (pygame.K_RETURN, pygame.K_SPACE):
+                        begin_game()
+                elif state == "custom":
+                    if event.key == pygame.K_UP:
+                        custom_row = (custom_row - 1) % 5
+                    elif event.key == pygame.K_DOWN:
+                        custom_row = (custom_row + 1) % 5
+                    elif event.key in (pygame.K_LEFT, pygame.K_RIGHT) and custom_row < 3:
+                        step = 1 if event.key == pygame.K_RIGHT else -1
+                        look[custom_row] = (look[custom_row] + step) % LOOK_SIZES[custom_row]
+                    elif event.key == pygame.K_r:
+                        randomize_look()
+                    elif event.key in (pygame.K_RETURN, pygame.K_SPACE):
+                        if custom_row == 3:
+                            randomize_look()
+                        else:
+                            finish_custom()
+                elif state == "play":
+                    if event.key == pygame.K_r:
+                        start_stage(stage_idx)
+                    elif event.key == pygame.K_g:
+                        show_ghost = not show_ghost
+
+        keys = pygame.key.get_pressed()
+
+        # ---------------- 업데이트
+        if state == "play":
+            frame_t += 1
+            stage_frames += 1
+            for p in stage.platforms:
+                p.update(frame_t)
+            player.update(keys, stage.platforms)
+            rec.append((player.rect.x, player.rect.y))
+
+            for i, cp in enumerate(stage.checkpoints):
+                if player.rect.colliderect(cp) and not stage.active[i]:
+                    stage.active[i] = True
+                    stage.spawn = (cp.x - 4, cp.y + 50 - player.rect.height)
+
+            hurt = player.rect.inflate(-8, -8)
+            if player.rect.top > H + 250 or any(hurt.colliderect(l) for l in stage.lava):
+                die()
+
+            if player.rect.colliderect(stage.goal):
+                total_time += stage_frames / FPS
+                run_ghosts.append(rec[:])
+                if stage_idx == len(levels_data) - 1:
+                    if best is None or total_time < best:
+                        best = round(total_time, 2)
+                        best_ghosts = run_ghosts[:]
+                        save_data(best, best_ghosts, look)
+                        new_record = True
+                    state = "win"
+                else:
+                    state = "clear"
+                    clear_timer = FPS * 1.5
+
+        elif state == "clear":
+            clear_timer -= 1
+            if clear_timer <= 0:
+                stage_idx += 1
+                start_stage(stage_idx)
+                state = "play"
+
+        # ---------------- 그리기
+        draw_sky(screen)
+
+        if state in ("play", "clear") or (state == "win" and stage):
+            cam = max(0, min(player.rect.centerx - W // 3, stage.width - W))
+
+            for l in stage.lava:
+                r = l.move(-cam, 0)
+                pygame.draw.rect(screen, LAVA_COLOR, r)
+                pygame.draw.rect(screen, (255, 150, 60), (r.x, r.y, r.w, 4))
+            for p in stage.platforms:
+                r = p.rect.move(-cam, 0)
+                pygame.draw.rect(screen, MOVING_COLOR if p.move else GROUND_COLOR, r)
+                pygame.draw.rect(screen, (40, 90, 40) if not p.move else (40, 70, 140), r, 3)
+            for i, cp in enumerate(stage.checkpoints):
+                r = cp.move(-cam, 0)
+                color = FLAG_ON if stage.active[i] else FLAG_OFF
+                pygame.draw.rect(screen, (90, 70, 50), (r.x, r.y, 4, r.h))
+                pygame.draw.polygon(screen, color, [(r.x + 4, r.y), (r.x + 4 + 22, r.y + 10), (r.x + 4, r.y + 22)])
+            g = stage.goal.move(-cam, 0)
+            pygame.draw.rect(screen, GOAL_COLOR, g)
+            pygame.draw.rect(screen, (180, 130, 0), g, 4)
+            draw_text(screen, small, "GOAL", (g.centerx, g.y - 14), center=True)
+
+            if (show_ghost and state == "play" and stage_idx < len(best_ghosts)
+                    and best_ghosts[stage_idx]):
+                path = best_ghosts[stage_idx]
+                gx, gy = path[min(max(stage_frames - 1, 0), len(path) - 1)]
+                ghost_img = pygame.Surface((28, 36), pygame.SRCALPHA)
+                pygame.draw.rect(ghost_img, (255, 255, 255, 110), ghost_img.get_rect(), border_radius=6)
+                screen.blit(ghost_img, (gx - cam, gy))
+
+            pr = player.rect.move(-cam, 0)
+            draw_character(screen, pr.x, pr.y, 1, look)
+
+            elapsed = total_time + (stage_frames / FPS if state == "play" else 0)
+            draw_text(screen, mid, f"{stage.name} / {len(levels_data)}", (16, 10))
+            draw_text(screen, small, tr("시간", "Time") + f" {fmt_time(elapsed)}", (16, 48))
+            draw_text(screen, small, tr("죽은 횟수", "Deaths") + f" {deaths}", (16, 76))
+            if best is not None:
+                draw_text(screen, small, tr("최고 기록", "Best") + f" {fmt_time(best)}", (W - 230, 10))
+            if best_ghosts:
+                draw_text(screen, small, tr("고스트 ", "Ghost ") + ("ON" if show_ghost else "OFF") + " (G)", (W - 230, 38))
+
+        if state == "menu":
+            overlay = pygame.Surface((W, H), pygame.SRCALPHA)
+            overlay.fill((0, 0, 0, 110))
+            screen.blit(overlay, (0, 0))
+            shadow = title_font.render(GAME_TITLE, True, (15, 25, 50))
+            img = title_font.render(GAME_TITLE, True, (255, 255, 255))
+            screen.blit(shadow, shadow.get_rect(center=(W // 2 + 4, 80 + 4)))
+            screen.blit(img, img.get_rect(center=(W // 2, 80)))
+            sub = (tr("최고 기록", "Best") + f" {fmt_time(best)}") if best is not None \
+                else tr("점프맵 챌린지", "JUMP CHALLENGE")
+            draw_text(screen, mid, sub, (W // 2, 146), color=(190, 205, 230), center=True, shadow=False)
+            for i, r in enumerate(menu_rects()):
+                draw_menu_button(screen, btn_font, r, tr(*MENU_ITEMS[i]), i == menu_sel)
+            draw_text(screen, small, tr("방향키(위/아래) 또는 마우스로 선택  |  Enter / 클릭으로 실행",
+                                        "Up/Down or mouse to select  |  Enter / click to confirm"),
+                      (W // 2, 495), color=(170, 185, 210), center=True, shadow=False)
+
+        elif state == "help":
+            overlay = pygame.Surface((W, H), pygame.SRCALPHA)
+            overlay.fill((0, 0, 0, 110))
+            screen.blit(overlay, (0, 0))
+            draw_text(screen, big, tr("조작법", "CONTROLS"), (W // 2, 80), center=True)
+            panel = pygame.Rect(170, 140, 560, 255)
+            pygame.draw.rect(screen, (240, 244, 252), panel, border_radius=16)
+            entries = [
+                (tr("이동", "Move"), tr("방향키 좌/우  또는  A D", "Left/Right  or  A D")),
+                (tr("점프", "Jump"), tr("Space  /  위쪽 방향키  /  W", "Space  /  Up  /  W")),
+                (tr("스테이지 다시 시작", "Restart stage"), "R"),
+                (tr("고스트 켜기/끄기", "Ghost on/off"), "G"),
+                (tr("메뉴로 나가기", "Back to menu"), "ESC"),
+            ]
+            for i, (label, value) in enumerate(entries):
+                y = panel.y + 22 + i * 46
+                draw_text(screen, small, label, (panel.x + 30, y), color=(60, 70, 90), shadow=False)
+                draw_text(screen, small, value, (panel.x + 270, y), color=(59, 109, 240), shadow=False)
+            draw_button(screen, mid, HELP_BACK, tr("돌아가기", "Back"), True)
+
+        elif state == "clear":
+            draw_text(screen, big, "STAGE CLEAR!", (W // 2, H // 2 - 20), center=True)
+
+        elif state == "win":
+            overlay = pygame.Surface((W, H), pygame.SRCALPHA)
+            overlay.fill((0, 0, 0, 110))
+            screen.blit(overlay, (0, 0))
+            draw_text(screen, big, "ALL CLEAR!", (W // 2, 150), center=True)
+            draw_text(screen, mid, tr("총 시간", "Total time") + f" {fmt_time(total_time)}    " + tr("죽은 횟수", "Deaths") + f" {deaths}", (W // 2, 240), center=True)
+            if new_record:
+                draw_text(screen, mid, tr("새 기록!", "New record!"), (W // 2, 290), color=(255, 230, 90), center=True)
+            draw_text(screen, small, tr("Enter : 다시 하기    ESC : 종료", "Enter: play again    ESC: quit"), (W // 2, 360), center=True)
+
+        if state == "custom":
+            dim = pygame.Surface((W, H), pygame.SRCALPHA)
+            dim.fill((0, 0, 0, 70))
+            screen.blit(dim, (0, 0))
+            draw_text(screen, big, tr("캐릭터 꾸미기", "CUSTOMIZE"), (W // 2, 70), center=True)
+            stage_box = pygame.Rect(130, 130, 220, 300)
+            pygame.draw.rect(screen, (255, 255, 255), stage_box, border_radius=16)
+            draw_character(screen, stage_box.centerx - 84, stage_box.centery - 108, 6, look)
+            rows = [
+                (tr("안경", "Glasses"), tr(*GLASSES_NAMES[look[0]])),
+                (tr("옷 종류", "Clothes"), tr(*CLOTH_NAMES[look[1]])),
+                (tr("옷 색", "Color"), tr(*COLOR_LIST[look[2]][1])),
+            ]
+            rects = custom_rects()
+            for i, (label, value) in enumerate(rows):
+                box = rects[i]
+                selected = (i == custom_row)
+                pygame.draw.rect(screen, (255, 255, 255) if selected else (214, 224, 242), box, border_radius=12)
+                if selected:
+                    pygame.draw.rect(screen, (59, 109, 240), box, 3, border_radius=12)
+                draw_text(screen, small, label, (box.x + 16, box.y + 18), color=(70, 80, 100), shadow=False)
+                text = ("<  " + value + "  >") if selected else value
+                draw_text(screen, small, text, (box.x + 250, box.centery), color=(25, 35, 60), center=True, shadow=False)
+                if i == 2:
+                    pygame.draw.circle(screen, COLOR_LIST[look[2]][0], (box.right - 24, box.centery), 11)
+            draw_button(screen, small, rects[3], tr("랜덤 꾸미기", "Random"), custom_row == 3)
+            draw_button(screen, small, rects[4], tr("완료", "Done"), custom_row == 4)
+            draw_text(screen, small, tr("위/아래 : 선택    좌/우 : 변경    R : 랜덤    Enter : 확인",
+                                        "Up/Down: select    Left/Right: change    R: random    Enter: OK"),
+                      (W // 2, 498), center=True)
+
+        pygame.display.flip()
+        await asyncio.sleep(0)  # [수정 2] 브라우저에 프레임 제어권 양보 (필수)
+
+    pygame.quit()
+
+
+if __name__ == "__main__":
+    asyncio.run(main())  # [수정 3] 비동기 이벤트 루프 실행
