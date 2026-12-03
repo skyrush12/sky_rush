@@ -1,5 +1,5 @@
 """
-SKY RUSH  -  파이썬 점프맵(오비) 게임  (PC 키보드 + 모바일 멀티터치 지원)
+SKY RUSH  -  파이썬 점프맵(오비) 게임  (PC + 모바일 + 실시간 온라인 DB 랭킹)
 
 로컬 실행:  python main.py
 웹 빌드:    pip install pygame pygbag && pygbag --build main.py
@@ -9,6 +9,9 @@ import json
 import math
 import os
 import random
+import sys
+import urllib.parse
+import urllib.request
 
 import pygame
 
@@ -19,9 +22,13 @@ GRAVITY = 0.6
 JUMP_POWER = -13
 MOVE_SPEED = 5
 MAX_FALL = 15
-COYOTE_FRAMES = 6      # 발판에서 떨어진 직후에도 점프 가능한 프레임
-BUFFER_FRAMES = 6      # 착지 직전에 눌러도 점프되는 프레임
+COYOTE_FRAMES = 6
+BUFFER_FRAMES = 6
 SAVE_FILE = "python_obby_best.json"
+
+# ★ [필수 입력] 아래 따옴표 안에 Firebase Realtime Database URL을 붙여넣으세요!
+# 예: FIREBASE_URL = "https://skyrush12-default-rtdb.firebaseio.com"
+FIREBASE_URL = "https://skyrush12-bd8b5-default-rtdb.firebaseio.com/"
 
 SKY_TOP = (120, 190, 255)
 SKY_BOTTOM = (210, 235, 255)
@@ -31,14 +38,13 @@ LAVA_COLOR = (230, 70, 40)
 FLAG_OFF = (200, 200, 200)
 FLAG_ON = (60, 200, 90)
 GOAL_COLOR = (255, 205, 40)
-PLAYER_COLOR = (255, 120, 60)
 
-# 모바일 터치 버튼 영역 정의
+# 모바일 터치 버튼 영역
 TOUCH_LEFT = pygame.Rect(24, H - 104, 84, 84)
 TOUCH_RIGHT = pygame.Rect(122, H - 104, 84, 84)
 TOUCH_JUMP = pygame.Rect(W - 118, H - 114, 94, 94)
 
-# 플레이 화면 상단 터치 단축 버튼 (메뉴 / 재시작 / 고스트)
+# 플레이 상단 미니 버튼
 TOP_MENU_BTN = pygame.Rect(W // 2 - 115, 10, 70, 32)
 TOP_RESTART_BTN = pygame.Rect(W // 2 - 35, 10, 70, 32)
 TOP_GHOST_BTN = pygame.Rect(W // 2 + 45, 10, 70, 32)
@@ -61,7 +67,6 @@ def shade_color(c, k):
 
 
 def draw_character(surf, ox, oy, s, look):
-    """28x36 크기 캐릭터를 (ox, oy)에 s배 확대해 그린다. look = [안경, 옷 종류, 옷 색]."""
     g_i, c_i, k_i = look
     col = COLOR_LIST[k_i][0]
     dark = shade_color(col, -0.25)
@@ -308,7 +313,7 @@ class Stage:
         self.width = max(p.rect.right for p in self.platforms) + 300
 
 
-# ----------------------------------------------------------------- 유틸
+# ----------------------------------------------------------------- 저장 & 비동기 실시간 DB 유틸
 def load_data():
     try:
         with open(SAVE_FILE, "r", encoding="utf-8") as f:
@@ -321,18 +326,85 @@ def load_data():
         if (not isinstance(look, list) or len(look) != 3
                 or any(not isinstance(v, int) or not 0 <= v < n for v, n in zip(look, LOOK_SIZES))):
             look = DEFAULT_LOOK[:]
-        return best, ghosts, look
+        ranks = data.get("ranks", [])
+        if not isinstance(ranks, list):
+            ranks = []
+        last_nick = data.get("nickname", "")
+        return best, ghosts, look, ranks, last_nick
     except Exception:
-        return None, [], DEFAULT_LOOK[:]
+        return None, [], DEFAULT_LOOK[:], [], ""
 
 
-def save_data(seconds, ghosts, look):
+def save_data(seconds, ghosts, look, ranks, nickname):
     try:
         with open(SAVE_FILE, "w", encoding="utf-8") as f:
-            json.dump({"best": None if seconds is None else round(seconds, 2),
-                       "ghosts": ghosts, "look": look}, f)
+            json.dump({
+                "best": None if seconds is None else round(seconds, 2),
+                "ghosts": ghosts,
+                "look": look,
+                "ranks": ranks[:10],
+                "nickname": nickname
+            }, f, ensure_ascii=False)
     except Exception:
         pass
+
+
+async def http_json(url, method="GET", payload=None):
+    """웹(Pygbag)에서는 브라우저 fetch를, 데스크톱에서는 urllib를 사용해 JSON 통신한다."""
+    if sys.platform == "emscripten":
+        import platform
+        win = platform.window
+        opts = {"method": method, "headers": {"Content-Type": "application/json"}}
+        if payload is not None:
+            opts["body"] = json.dumps(payload, ensure_ascii=False)
+        js_opts = win.JSON.parse(json.dumps(opts))
+        resp = await win.fetch(url, js_opts)
+        text = await resp.text()
+        return json.loads(text) if text and text != "null" else None
+    else:
+        data = json.dumps(payload, ensure_ascii=False).encode("utf-8") if payload is not None else None
+        req = urllib.request.Request(url, data=data, headers={"Content-Type": "application/json"}, method=method)
+        with urllib.request.urlopen(req, timeout=4) as resp:
+            text = resp.read().decode("utf-8")
+            return json.loads(text) if text and text != "null" else None
+
+
+async def submit_online_rank(name, time_sec, deaths):
+    """Firebase DB에 닉네임 기준으로 기록을 등록한다 (시간이 더 빠르거나, 같을 때 죽은 횟수가 적으면 갱신)."""
+    if not FIREBASE_URL:
+        return
+    try:
+        safe_key = urllib.parse.quote(name, safe="")
+        url = f"{FIREBASE_URL.rstrip('/')}/rankings/{safe_key}.json"
+        existing = await http_json(url, "GET")
+        new_time = round(time_sec, 2)
+        if isinstance(existing, dict):
+            old_score = (existing.get("time", 999999), existing.get("deaths", 999999))
+            if old_score <= (new_time, deaths):
+                return
+        await http_json(url, "PUT", {
+            "name": name,
+            "time": new_time,
+            "deaths": deaths
+        })
+    except Exception:
+        pass
+
+
+async def fetch_online_ranks():
+    """Firebase DB에서 전체 랭킹을 불러와 (클리어 시간, 죽은 횟수) 오름차순 상위 10개를 반환한다."""
+    if not FIREBASE_URL:
+        return None
+    try:
+        url = f"{FIREBASE_URL.rstrip('/')}/rankings.json"
+        raw = await http_json(url, "GET")
+        if not raw or not isinstance(raw, dict):
+            return []
+        items = [v for v in raw.values() if isinstance(v, dict) and "time" in v]
+        items.sort(key=lambda x: (x.get("time", 999999), x.get("deaths", 999999)))
+        return items[:10]
+    except Exception:
+        return None
 
 
 def fmt_time(sec):
@@ -361,37 +433,31 @@ def draw_text(screen, font, text, pos, color=(255, 255, 255), center=False, shad
 
 
 def draw_touch_controls(screen, font, t_left, t_right, t_jump, show_ghost):
-    """모바일 터치 컨트롤러(좌/우 이동, 점프)와 상단 단축 버튼을 반투명으로 그린다."""
     ui_surf = pygame.Surface((W, H), pygame.SRCALPHA)
 
-    # 왼쪽 버튼 (◀)
     l_alpha = 180 if t_left else 95
     pygame.draw.rect(ui_surf, (20, 35, 60, l_alpha), TOUCH_LEFT, border_radius=20)
     pygame.draw.rect(ui_surf, (255, 255, 255, 190), TOUCH_LEFT, width=3, border_radius=20)
     cx, cy = TOUCH_LEFT.center
     pygame.draw.polygon(ui_surf, (255, 255, 255, 230), [(cx + 12, cy - 18), (cx + 12, cy + 18), (cx - 16, cy)])
 
-    # 오른쪽 버튼 (▶)
     r_alpha = 180 if t_right else 95
     pygame.draw.rect(ui_surf, (20, 35, 60, r_alpha), TOUCH_RIGHT, border_radius=20)
     pygame.draw.rect(ui_surf, (255, 255, 255, 190), TOUCH_RIGHT, width=3, border_radius=20)
     cx, cy = TOUCH_RIGHT.center
     pygame.draw.polygon(ui_surf, (255, 255, 255, 230), [(cx - 12, cy - 18), (cx - 12, cy + 18), (cx + 16, cy)])
 
-    # 점프 버튼 (원형)
     j_alpha = 200 if t_jump else 110
     j_color = (247, 172, 28, j_alpha) if t_jump else (35, 65, 110, j_alpha)
     pygame.draw.circle(ui_surf, j_color, TOUCH_JUMP.center, TOUCH_JUMP.width // 2)
     pygame.draw.circle(ui_surf, (255, 255, 255, 210), TOUCH_JUMP.center, TOUCH_JUMP.width // 2, width=3)
 
-    # 상단 미니 버튼 (메뉴 / 재시작 / 고스트)
     for rect in (TOP_MENU_BTN, TOP_RESTART_BTN, TOP_GHOST_BTN):
         pygame.draw.rect(ui_surf, (20, 35, 60, 110), rect, border_radius=8)
         pygame.draw.rect(ui_surf, (255, 255, 255, 150), rect, width=1, border_radius=8)
 
     screen.blit(ui_surf, (0, 0))
 
-    # 버튼 내부 텍스트
     j_txt = font.render("JUMP", True, (255, 255, 255))
     screen.blit(j_txt, j_txt.get_rect(center=TOUCH_JUMP.center))
 
@@ -403,13 +469,21 @@ def draw_touch_controls(screen, font, t_left, t_right, t_jump, show_ghost):
 
 # ----------------------------------------------------------------- 메인
 GAME_TITLE = "SKY RUSH"
-MENU_ITEMS = [("게임 시작", "Start"), ("캐릭터 꾸미기", "Customize"),
-              ("조작법 보기", "Controls"), ("게임 종료", "Quit")]
-HELP_BACK = pygame.Rect(W // 2 - 110, 425, 220, 56)
+MENU_ITEMS = [
+    ("게임 시작", "Start"),
+    ("캐릭터 꾸미기", "Customize"),
+    ("랭킹 보기", "Ranking"),
+    ("조작법 보기", "Controls"),
+    ("게임 종료", "Quit")
+]
+HELP_BACK = pygame.Rect(W // 2 - 110, 435, 220, 52)
+WIN_INPUT_BOX = pygame.Rect(W // 2 - 150, 290, 300, 48)
+WIN_SUBMIT_BTN = pygame.Rect(W // 2 - 165, 360, 155, 50)
+WIN_SKIP_BTN = pygame.Rect(W // 2 + 10, 360, 155, 50)
 
 
 def menu_rects():
-    return [pygame.Rect(W // 2 - 165, 205 + i * 68, 330, 54) for i in range(len(MENU_ITEMS))]
+    return [pygame.Rect(W // 2 - 165, 182 + i * 58, 330, 46) for i in range(len(MENU_ITEMS))]
 
 
 def custom_rects():
@@ -421,13 +495,13 @@ def custom_rects():
 
 def draw_menu_button(screen, font, rect, text, selected):
     if selected:
-        r = rect.inflate(16, 8)
+        r = rect.inflate(16, 6)
         pygame.draw.rect(screen, (247, 172, 28), r, border_radius=14)
         pygame.draw.rect(screen, (255, 255, 255), r, 3, border_radius=14)
         color = (35, 28, 18)
         cy = r.centery
-        pygame.draw.polygon(screen, color, [(r.x + 30, cy - 9), (r.x + 30, cy + 9), (r.x + 46, cy)])
-        pygame.draw.polygon(screen, color, [(r.right - 30, cy - 9), (r.right - 30, cy + 9), (r.right - 46, cy)])
+        pygame.draw.polygon(screen, color, [(r.x + 28, cy - 8), (r.x + 28, cy + 8), (r.x + 42, cy)])
+        pygame.draw.polygon(screen, color, [(r.right - 28, cy - 8), (r.right - 28, cy + 8), (r.right - 42, cy)])
     else:
         r = rect
         pygame.draw.rect(screen, (40, 70, 105), r, border_radius=12)
@@ -454,7 +528,6 @@ async def main():
     pygame.display.set_caption(GAME_TITLE)
     clock = pygame.time.Clock()
 
-    # 저장소 내 폰트 파일 자동 탐색 (NanumSquareRoundR.ttf 또는 font.ttf 우선)
     font_path = None
     for candidate in ("NanumSquareRoundR.ttf", "font.ttf"):
         if os.path.exists(candidate):
@@ -464,13 +537,13 @@ async def main():
         font_path = pygame.font.match_font("malgungothic,applegothic,nanumgothic,notosanscjkkr,notosanskr")
 
     korean = font_path is not None
-    big = pygame.font.Font(font_path, 56)
-    mid = pygame.font.Font(font_path, 30)
-    title_font = pygame.font.Font(font_path, 78)
+    big = pygame.font.Font(font_path, 52)
+    mid = pygame.font.Font(font_path, 28)
+    title_font = pygame.font.Font(font_path, 74)
     title_font.set_bold(True)
-    btn_font = pygame.font.Font(font_path, 28)
+    btn_font = pygame.font.Font(font_path, 25)
     btn_font.set_bold(True)
-    small = pygame.font.Font(font_path, 22)
+    small = pygame.font.Font(font_path, 21)
     tiny = pygame.font.Font(font_path, 16)
     tiny.set_bold(True)
 
@@ -478,7 +551,10 @@ async def main():
         return ko if korean else en
 
     levels_data = make_levels()
-    best, best_ghosts, look = load_data()
+    best, best_ghosts, look, local_ranks, nickname = load_data()
+    display_ranks = local_ranks[:]
+    loading_ranks = False
+    submitting_rank = False
 
     state = "menu"
     stage_idx = 0
@@ -490,17 +566,43 @@ async def main():
     clear_timer = 0
     frame_t = 0
     new_record = False
+    rank_saved = False
     rec = []
     run_ghosts = []
     show_ghost = True
     custom_row = 0
     menu_sel = 0
 
-    # 멀티터치 손가락 추적 딕셔너리 {finger_id: (px, py)}
     active_fingers = {}
     mouse_down = False
 
-    def start_stage(idx, keep_progress=True):
+    async def refresh_rankings():
+        nonlocal display_ranks, loading_ranks
+        loading_ranks = True
+        online = await fetch_online_ranks()
+        if online is not None:
+            display_ranks = online
+        else:
+            display_ranks = sorted(local_ranks, key=lambda x: (x["time"], x["deaths"]))[:10]
+        loading_ranks = False
+
+    async def register_rank():
+        nonlocal rank_saved, submitting_rank
+        if rank_saved or submitting_rank:
+            return
+        submitting_rank = True
+        clean_name = nickname.strip() or "PLAYER"
+        entry = {"name": clean_name[:10], "time": round(total_time, 2), "deaths": deaths}
+        local_ranks.append(entry)
+        local_ranks.sort(key=lambda x: (x["time"], x["deaths"]))
+        del local_ranks[10:]
+        save_data(best, best_ghosts, look, local_ranks, clean_name)
+        await submit_online_rank(entry["name"], entry["time"], entry["deaths"])
+        rank_saved = True
+        submitting_rank = False
+        await refresh_rankings()
+
+    def start_stage(idx):
         nonlocal stage, player, stage_frames, frame_t, rec
         stage = Stage(levels_data[idx])
         player = Player(stage.start)
@@ -514,15 +616,16 @@ async def main():
         player.respawn(stage.spawn)
 
     def begin_game():
-        nonlocal stage_idx, deaths, total_time, new_record, run_ghosts, state
-        stage_idx, deaths, total_time, new_record = 0, 0, 0.0, False
+        nonlocal stage_idx, deaths, total_time, new_record, rank_saved, run_ghosts, state
+        stage_idx, deaths, total_time, new_record, rank_saved = 0, 0, 0.0, False, False
         run_ghosts = []
+        pygame.key.stop_text_input()
         start_stage(0)
         state = "play"
 
     def finish_custom():
         nonlocal state
-        save_data(best, best_ghosts, look)
+        save_data(best, best_ghosts, look, local_ranks, nickname)
         state = "menu"
 
     def randomize_look():
@@ -536,9 +639,18 @@ async def main():
             custom_row = 0
             state = "custom"
         elif i == 2:
+            state = "rank"
+            asyncio.create_task(refresh_rankings())
+        elif i == 3:
             state = "help"
         else:
             running = False
+
+    async def handle_submit_and_view():
+        await register_rank()
+        pygame.key.stop_text_input()
+        nonlocal state
+        state = "rank"
 
     running = True
     while running:
@@ -547,7 +659,6 @@ async def main():
             if event.type == pygame.QUIT:
                 running = False
 
-            # 멀티터치 이벤트 (모바일 브라우저 동시 터치 지원)
             elif event.type in (pygame.FINGERDOWN, pygame.FINGERMOTION):
                 active_fingers[event.finger_id] = (int(event.x * W), int(event.y * H))
             elif event.type == pygame.FINGERUP:
@@ -586,11 +697,17 @@ async def main():
                                 step = -1 if event.pos[0] < r.x + 250 else 1
                                 look[i] = (look[i] + step) % LOOK_SIZES[i]
                             break
-                elif state == "help":
+                elif state in ("help", "rank"):
                     if HELP_BACK.collidepoint(event.pos):
                         state = "menu"
                 elif state == "win":
-                    begin_game()
+                    if WIN_INPUT_BOX.collidepoint(event.pos):
+                        pygame.key.start_text_input()
+                    elif WIN_SUBMIT_BTN.collidepoint(event.pos) and not submitting_rank:
+                        asyncio.create_task(handle_submit_and_view())
+                    elif WIN_SKIP_BTN.collidepoint(event.pos) and not submitting_rank:
+                        pygame.key.stop_text_input()
+                        begin_game()
                 elif state == "play":
                     if TOP_MENU_BTN.collidepoint(event.pos):
                         state = "menu"
@@ -600,11 +717,26 @@ async def main():
                     elif TOP_GHOST_BTN.collidepoint(event.pos):
                         show_ghost = not show_ghost
 
+            elif event.type == pygame.TEXTINPUT and state == "win" and not rank_saved:
+                if len(nickname) < 10 and event.text.isprintable():
+                    nickname += event.text
+
             elif event.type == pygame.KEYDOWN:
-                if event.key == pygame.K_ESCAPE:
+                if state == "win":
+                    if event.key == pygame.K_BACKSPACE and not rank_saved:
+                        nickname = nickname[:-1]
+                    elif event.key == pygame.K_RETURN and not submitting_rank:
+                        if not rank_saved:
+                            asyncio.create_task(handle_submit_and_view())
+                        else:
+                            begin_game()
+                    elif event.key == pygame.K_ESCAPE:
+                        pygame.key.stop_text_input()
+                        state = "menu"
+                elif event.key == pygame.K_ESCAPE:
                     if state == "custom":
                         finish_custom()
-                    elif state in ("play", "help"):
+                    elif state in ("play", "help", "rank"):
                         state = "menu"
                     else:
                         running = False
@@ -615,12 +747,9 @@ async def main():
                         menu_sel = (menu_sel + 1) % len(MENU_ITEMS)
                     elif event.key in (pygame.K_RETURN, pygame.K_SPACE):
                         open_menu_item(menu_sel)
-                elif state == "help":
+                elif state in ("help", "rank"):
                     if event.key in (pygame.K_RETURN, pygame.K_SPACE, pygame.K_BACKSPACE):
                         state = "menu"
-                elif state == "win":
-                    if event.key in (pygame.K_RETURN, pygame.K_SPACE):
-                        begin_game()
                 elif state == "custom":
                     if event.key == pygame.K_UP:
                         custom_row = (custom_row - 1) % 5
@@ -644,7 +773,6 @@ async def main():
 
         keys = pygame.key.get_pressed()
 
-        # 현재 누르고 있는 모든 터치/마우스 좌표 수집
         pointers = list(active_fingers.values())
         if mouse_down:
             pointers.append(pygame.mouse.get_pos())
@@ -678,8 +806,9 @@ async def main():
                     if best is None or total_time < best:
                         best = round(total_time, 2)
                         best_ghosts = run_ghosts[:]
-                        save_data(best, best_ghosts, look)
+                        save_data(best, best_ghosts, look, local_ranks, nickname)
                         new_record = True
+                    pygame.key.start_text_input()
                     state = "win"
                 else:
                     state = "clear"
@@ -736,7 +865,6 @@ async def main():
             if best_ghosts:
                 draw_text(screen, small, tr("고스트 ", "Ghost ") + ("ON" if show_ghost else "OFF") + " (G)", (W - 230, 38))
 
-            # 플레이 중일 때 모바일 터치 버튼 표시
             if state == "play":
                 draw_touch_controls(screen, tiny, t_left, t_right, t_jump, show_ghost)
 
@@ -746,23 +874,60 @@ async def main():
             screen.blit(overlay, (0, 0))
             shadow = title_font.render(GAME_TITLE, True, (15, 25, 50))
             img = title_font.render(GAME_TITLE, True, (255, 255, 255))
-            screen.blit(shadow, shadow.get_rect(center=(W // 2 + 4, 80 + 4)))
-            screen.blit(img, img.get_rect(center=(W // 2, 80)))
+            screen.blit(shadow, shadow.get_rect(center=(W // 2 + 4, 68 + 4)))
+            screen.blit(img, img.get_rect(center=(W // 2, 68)))
             sub = (tr("최고 기록", "Best") + f" {fmt_time(best)}") if best is not None \
                 else tr("점프맵 챌린지", "JUMP CHALLENGE")
-            draw_text(screen, mid, sub, (W // 2, 146), color=(190, 205, 230), center=True, shadow=False)
+            draw_text(screen, mid, sub, (W // 2, 130), color=(190, 205, 230), center=True, shadow=False)
             for i, r in enumerate(menu_rects()):
                 draw_menu_button(screen, btn_font, r, tr(*MENU_ITEMS[i]), i == menu_sel)
             draw_text(screen, small, tr("방향키 또는 터치/클릭으로 선택 및 실행",
                                         "Arrow keys or Touch/Click to select & start"),
                       (W // 2, 495), color=(170, 185, 210), center=True, shadow=False)
 
+        elif state == "rank":
+            overlay = pygame.Surface((W, H), pygame.SRCALPHA)
+            overlay.fill((0, 0, 0, 125))
+            screen.blit(overlay, (0, 0))
+            mode_tag = " (ONLINE)" if FIREBASE_URL else ""
+            draw_text(screen, big, tr("실시간 랭킹", "RANKING") + mode_tag, (W // 2, 55), center=True)
+
+            panel = pygame.Rect(140, 102, 620, 315)
+            pygame.draw.rect(screen, (242, 246, 255), panel, border_radius=16)
+            pygame.draw.rect(screen, (59, 109, 240), panel, 3, border_radius=16)
+
+            pygame.draw.rect(screen, (220, 230, 248), (panel.x, panel.y, panel.w, 38),
+                             border_top_left_radius=14, border_top_right_radius=14)
+            draw_text(screen, small, tr("순위", "Rank"), (panel.x + 28, panel.y + 8), color=(40, 55, 85), shadow=False)
+            draw_text(screen, small, tr("닉네임", "Nickname"), (panel.x + 115, panel.y + 8), color=(40, 55, 85), shadow=False)
+            draw_text(screen, small, tr("클리어 시간", "Clear Time"), (panel.x + 325, panel.y + 8), color=(40, 55, 85), shadow=False)
+            draw_text(screen, small, tr("죽은 횟수", "Deaths"), (panel.x + 485, panel.y + 8), color=(40, 55, 85), shadow=False)
+
+            if loading_ranks:
+                draw_text(screen, mid, tr("DB에서 불러오는 중...", "Loading from DB..."),
+                          (W // 2, panel.centery + 15), color=(59, 109, 240), center=True, shadow=False)
+            elif not display_ranks:
+                draw_text(screen, mid, tr("아직 등록된 기록이 없습니다!", "No records yet!"),
+                          (W // 2, panel.centery + 15), color=(110, 120, 140), center=True, shadow=False)
+            else:
+                for idx, item in enumerate(display_ranks[:8]):
+                    ry = panel.y + 46 + idx * 32
+                    rank_col = (214, 140, 0) if idx == 0 else (100, 110, 130) if idx == 1 else (165, 95, 45) if idx == 2 else (50, 60, 80)
+                    death_cnt = item.get("deaths", 0)
+                    death_str = f"{death_cnt}회" if korean else f"{death_cnt}"
+                    draw_text(screen, small, f"#{idx + 1}", (panel.x + 36, ry), color=rank_col, shadow=False)
+                    draw_text(screen, small, str(item.get("name", "PLAYER")), (panel.x + 115, ry), color=(25, 35, 55), shadow=False)
+                    draw_text(screen, small, fmt_time(item.get("time", 0)), (panel.x + 335, ry), color=(59, 109, 240), shadow=False)
+                    draw_text(screen, small, death_str, (panel.x + 510, ry), color=(215, 70, 55), shadow=False)
+
+            draw_button(screen, mid, HELP_BACK, tr("돌아가기", "Back"), True)
+
         elif state == "help":
             overlay = pygame.Surface((W, H), pygame.SRCALPHA)
             overlay.fill((0, 0, 0, 110))
             screen.blit(overlay, (0, 0))
-            draw_text(screen, big, tr("조작법", "CONTROLS"), (W // 2, 80), center=True)
-            panel = pygame.Rect(170, 140, 560, 255)
+            draw_text(screen, big, tr("조작법", "CONTROLS"), (W // 2, 75), center=True)
+            panel = pygame.Rect(170, 135, 560, 260)
             pygame.draw.rect(screen, (240, 244, 252), panel, border_radius=16)
             entries = [
                 (tr("이동", "Move"), tr("방향키 좌/우, A D 또는 화면 하단 ◀ ▶", "Left/Right, A D or Touch ◀ ▶")),
@@ -782,13 +947,26 @@ async def main():
 
         elif state == "win":
             overlay = pygame.Surface((W, H), pygame.SRCALPHA)
-            overlay.fill((0, 0, 0, 110))
+            overlay.fill((0, 0, 0, 145))
             screen.blit(overlay, (0, 0))
-            draw_text(screen, big, "ALL CLEAR!", (W // 2, 150), center=True)
-            draw_text(screen, mid, tr("총 시간", "Total time") + f" {fmt_time(total_time)}    " + tr("죽은 횟수", "Deaths") + f" {deaths}", (W // 2, 240), center=True)
+            draw_text(screen, big, "ALL CLEAR!", (W // 2, 95), center=True)
+            draw_text(screen, mid, tr("총 시간", "Total time") + f" {fmt_time(total_time)}    " + tr("죽은 횟수", "Deaths") + f" {deaths}회", (W // 2, 165), center=True)
             if new_record:
-                draw_text(screen, mid, tr("새 기록!", "New record!"), (W // 2, 290), color=(255, 230, 90), center=True)
-            draw_text(screen, small, tr("화면 터치 또는 Enter : 다시 하기", "Tap screen or Enter: play again"), (W // 2, 360), center=True)
+                draw_text(screen, mid, tr("★ 최고 기록 경신! ★", "★ NEW RECORD! ★"), (W // 2, 210), color=(255, 230, 90), center=True)
+
+            draw_text(screen, small, tr("실시간 DB에 등록할 닉네임을 입력하세요 (최대 10자)", "Enter nickname for online ranking (max 10 chars)"),
+                      (W // 2, 265), color=(215, 230, 255), center=True)
+            pygame.draw.rect(screen, (255, 255, 255), WIN_INPUT_BOX, border_radius=12)
+            pygame.draw.rect(screen, (247, 172, 28), WIN_INPUT_BOX, 3, border_radius=12)
+
+            cursor = "|" if (pygame.time.get_ticks() // 500) % 2 == 0 else ""
+            shown_nick = (nickname + cursor) if nickname else (tr("닉네임 입력...", "Type name...") if not cursor else cursor)
+            nick_col = (25, 35, 60) if nickname else (150, 160, 180)
+            draw_text(screen, mid, shown_nick, WIN_INPUT_BOX.center, color=nick_col, center=True, shadow=False)
+
+            btn_label = tr("저장 중...", "Saving...") if submitting_rank else tr("랭킹 등록", "Submit")
+            draw_menu_button(screen, btn_font, WIN_SUBMIT_BTN, btn_label, True)
+            draw_button(screen, btn_font, WIN_SKIP_BTN, tr("다시 하기", "Play Again"), False)
 
         if state == "custom":
             dim = pygame.Surface((W, H), pygame.SRCALPHA)
