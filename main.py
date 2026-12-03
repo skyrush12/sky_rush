@@ -1,8 +1,8 @@
 """
-SKY RUSH  -  파이썬 점프맵(오비) 게임  (Pygame 2D 플랫폼 - 웹/데스크톱 겸용)
+SKY RUSH  -  파이썬 점프맵(오비) 게임  (PC 키보드 + 모바일 멀티터치 지원)
 
 로컬 실행:  python main.py
-웹 빌드:    pip install pygbag && pygbag --build main.py
+웹 빌드:    pip install pygame pygbag && pygbag --build main.py
 """
 import asyncio
 import json
@@ -21,7 +21,7 @@ MOVE_SPEED = 5
 MAX_FALL = 15
 COYOTE_FRAMES = 6      # 발판에서 떨어진 직후에도 점프 가능한 프레임
 BUFFER_FRAMES = 6      # 착지 직전에 눌러도 점프되는 프레임
-SAVE_FILE = "python_obby_best.json"  # 웹 브라우저 호환을 위해 상대 경로 사용
+SAVE_FILE = "python_obby_best.json"
 
 SKY_TOP = (120, 190, 255)
 SKY_BOTTOM = (210, 235, 255)
@@ -33,6 +33,16 @@ FLAG_ON = (60, 200, 90)
 GOAL_COLOR = (255, 205, 40)
 PLAYER_COLOR = (255, 120, 60)
 
+# 모바일 터치 버튼 영역 정의
+TOUCH_LEFT = pygame.Rect(24, H - 104, 84, 84)
+TOUCH_RIGHT = pygame.Rect(122, H - 104, 84, 84)
+TOUCH_JUMP = pygame.Rect(W - 118, H - 114, 94, 94)
+
+# 플레이 화면 상단 터치 단축 버튼 (메뉴 / 재시작 / 고스트)
+TOP_MENU_BTN = pygame.Rect(W // 2 - 115, 10, 70, 32)
+TOP_RESTART_BTN = pygame.Rect(W // 2 - 35, 10, 70, 32)
+TOP_GHOST_BTN = pygame.Rect(W // 2 + 45, 10, 70, 32)
+
 # ----------------------------------------------------------------- 캐릭터 꾸미기
 SKIN = (243, 201, 160)
 PANTS = (47, 60, 92)
@@ -42,7 +52,7 @@ COLOR_LIST = [((255, 120, 60), ("주황", "Orange")), ((232, 80, 58), ("빨강",
               ((242, 207, 58), ("노랑", "Yellow")), ((63, 181, 107), ("초록", "Green")),
               ((59, 123, 232), ("파랑", "Blue")), ((138, 92, 214), ("보라", "Purple")),
               ((43, 47, 58), ("검정", "Black"))]
-DEFAULT_LOOK = [0, 0, 0]   # [안경 번호, 옷 종류 번호, 옷 색 번호]
+DEFAULT_LOOK = [0, 0, 0]
 LOOK_SIZES = [len(GLASSES_NAMES), len(CLOTH_NAMES), len(COLOR_LIST)]
 
 
@@ -66,7 +76,6 @@ def draw_character(surf, ox, oy, s, look):
     def P(pts, color):
         pygame.draw.polygon(surf, color, [(ox + x * s, oy + y * s) for x, y in pts])
 
-    # 다리, 신발, 팔(피부)
     R(7, 26, 6, 8, PANTS)
     R(15, 26, 6, 8, PANTS)
     R(7, 34, 6, 2, (32, 36, 46))
@@ -74,38 +83,35 @@ def draw_character(surf, ox, oy, s, look):
     R(0, 14, 4, 11, SKIN, 1)
     R(24, 14, 4, 11, SKIN, 1)
 
-    # 옷: 소매 + 몸통
     sleeve_h = 10 if c_i in (2, 3) else 5
     R(0, 14, 4, sleeve_h, col, 1)
     R(24, 14, 4, sleeve_h, col, 1)
     R(4, 14, 20, 12, col, 1)
-    if c_i == 1:        # 줄무늬
+    if c_i == 1:
         for y in (16, 20, 24):
             R(4, y, 20, 2, light)
-    elif c_i == 2:      # 후드
+    elif c_i == 2:
         R(8, 13, 12, 3, dark, 1)
         R(9, 21, 10, 4, dark, 1)
-    elif c_i == 3:      # 정장
+    elif c_i == 3:
         P([(11, 14), (17, 14), (14, 20)], (250, 250, 250))
         P([(13, 15), (15, 15), (15, 19), (14, 21), (13, 19)], (214, 58, 58))
         pygame.draw.line(surf, dark, (ox + 11 * s, oy + 14 * s), (ox + 14 * s, oy + 20 * s), lw)
         pygame.draw.line(surf, dark, (ox + 17 * s, oy + 14 * s), (ox + 14 * s, oy + 20 * s), lw)
 
-    # 머리, 눈, 입
     R(7, 0, 14, 13, SKIN, 3)
     for ex in (11, 17):
         pygame.draw.circle(surf, ink, (round(ox + ex * s), round(oy + 6 * s)), max(1, round(1.1 * s)))
     pygame.draw.lines(surf, ink, False,
                       [(ox + 11.5 * s, oy + 9.5 * s), (ox + 14 * s, oy + 10.8 * s), (ox + 16.5 * s, oy + 9.5 * s)], lw)
 
-    # 안경
-    if g_i == 1:        # 둥근 안경
+    if g_i == 1:
         for ex in (11, 17):
             pygame.draw.circle(surf, ink, (round(ox + ex * s), round(oy + 6 * s)), max(2, round(2.8 * s)), lw)
-    elif g_i == 2:      # 네모 안경
+    elif g_i == 2:
         R(8, 3.6, 5.6, 5, ink, 0.8, lw)
         R(14.4, 3.6, 5.6, 5, ink, 0.8, lw)
-    elif g_i == 3:      # 선글라스
+    elif g_i == 3:
         R(8, 3.6, 5.6, 5, (27, 27, 34), 0.8)
         R(14.4, 3.6, 5.6, 5, (27, 27, 34), 0.8)
         pygame.draw.line(surf, (255, 255, 255), (ox + 9 * s, oy + 4.8 * s), (ox + 11 * s, oy + 4.8 * s), lw)
@@ -226,16 +232,16 @@ class Player:
         self.ground = None
         self.on_ground = False
 
-    def update(self, keys, platforms):
+    def update(self, keys, platforms, touch_left=False, touch_right=False, touch_jump=False):
         if self.ground is not None and self.ground.move:
             self.rect.x += self.ground.dx
             self.rect.y += self.ground.dy
             self.y = float(self.rect.y)
 
         direction = 0
-        if keys[pygame.K_LEFT] or keys[pygame.K_a]:
+        if keys[pygame.K_LEFT] or keys[pygame.K_a] or touch_left:
             direction -= 1
-        if keys[pygame.K_RIGHT] or keys[pygame.K_d]:
+        if keys[pygame.K_RIGHT] or keys[pygame.K_d] or touch_right:
             direction += 1
 
         self.rect.x += direction * MOVE_SPEED
@@ -252,7 +258,9 @@ class Player:
             self.coyote -= 1
         if self.buffer > 0:
             self.buffer -= 1
-        if keys[pygame.K_SPACE] or keys[pygame.K_UP] or keys[pygame.K_w]:
+
+        jump_pressed = keys[pygame.K_SPACE] or keys[pygame.K_UP] or keys[pygame.K_w] or touch_jump
+        if jump_pressed:
             if self.buffer == 0 and not getattr(self, "_held", False):
                 self.buffer = BUFFER_FRAMES
             self._held = True
@@ -352,6 +360,47 @@ def draw_text(screen, font, text, pos, color=(255, 255, 255), center=False, shad
     screen.blit(img, rect)
 
 
+def draw_touch_controls(screen, font, t_left, t_right, t_jump, show_ghost):
+    """모바일 터치 컨트롤러(좌/우 이동, 점프)와 상단 단축 버튼을 반투명으로 그린다."""
+    ui_surf = pygame.Surface((W, H), pygame.SRCALPHA)
+
+    # 왼쪽 버튼 (◀)
+    l_alpha = 180 if t_left else 95
+    pygame.draw.rect(ui_surf, (20, 35, 60, l_alpha), TOUCH_LEFT, border_radius=20)
+    pygame.draw.rect(ui_surf, (255, 255, 255, 190), TOUCH_LEFT, width=3, border_radius=20)
+    cx, cy = TOUCH_LEFT.center
+    pygame.draw.polygon(ui_surf, (255, 255, 255, 230), [(cx + 12, cy - 18), (cx + 12, cy + 18), (cx - 16, cy)])
+
+    # 오른쪽 버튼 (▶)
+    r_alpha = 180 if t_right else 95
+    pygame.draw.rect(ui_surf, (20, 35, 60, r_alpha), TOUCH_RIGHT, border_radius=20)
+    pygame.draw.rect(ui_surf, (255, 255, 255, 190), TOUCH_RIGHT, width=3, border_radius=20)
+    cx, cy = TOUCH_RIGHT.center
+    pygame.draw.polygon(ui_surf, (255, 255, 255, 230), [(cx - 12, cy - 18), (cx - 12, cy + 18), (cx + 16, cy)])
+
+    # 점프 버튼 (원형)
+    j_alpha = 200 if t_jump else 110
+    j_color = (247, 172, 28, j_alpha) if t_jump else (35, 65, 110, j_alpha)
+    pygame.draw.circle(ui_surf, j_color, TOUCH_JUMP.center, TOUCH_JUMP.width // 2)
+    pygame.draw.circle(ui_surf, (255, 255, 255, 210), TOUCH_JUMP.center, TOUCH_JUMP.width // 2, width=3)
+
+    # 상단 미니 버튼 (메뉴 / 재시작 / 고스트)
+    for rect in (TOP_MENU_BTN, TOP_RESTART_BTN, TOP_GHOST_BTN):
+        pygame.draw.rect(ui_surf, (20, 35, 60, 110), rect, border_radius=8)
+        pygame.draw.rect(ui_surf, (255, 255, 255, 150), rect, width=1, border_radius=8)
+
+    screen.blit(ui_surf, (0, 0))
+
+    # 버튼 내부 텍스트
+    j_txt = font.render("JUMP", True, (255, 255, 255))
+    screen.blit(j_txt, j_txt.get_rect(center=TOUCH_JUMP.center))
+
+    for rect, label in [(TOP_MENU_BTN, "MENU"), (TOP_RESTART_BTN, "RETRY"),
+                        (TOP_GHOST_BTN, "GHOST" if show_ghost else "OFF")]:
+        t_img = font.render(label, True, (255, 255, 255))
+        screen.blit(t_img, t_img.get_rect(center=rect.center))
+
+
 # ----------------------------------------------------------------- 메인
 GAME_TITLE = "SKY RUSH"
 MENU_ITEMS = [("게임 시작", "Start"), ("캐릭터 꾸미기", "Customize"),
@@ -399,19 +448,22 @@ def draw_button(screen, font, rect, text, selected):
     screen.blit(img, img.get_rect(center=rect.center))
 
 
-# [수정 1] 웹(Pygbag) 지원을 위한 async def 선언
 async def main():
     pygame.init()
     screen = pygame.display.set_mode((W, H))
     pygame.display.set_caption(GAME_TITLE)
     clock = pygame.time.Clock()
 
-    # 저장소에 올린 font.ttf를 먼저 찾고, 없으면 PC 기본 한글 폰트 탐색
-    font_path = "NanumSquareRoundR.ttf" if os.path.exists("NanumSquareRoundR.ttf") else pygame.font.match_font(
-        "malgungothic,applegothic,nanumgothic,notosanscjkkr,notosanskr"
-    )
-    korean = font_path is not None
+    # 저장소 내 폰트 파일 자동 탐색 (NanumSquareRoundR.ttf 또는 font.ttf 우선)
+    font_path = None
+    for candidate in ("NanumSquareRoundR.ttf", "font.ttf"):
+        if os.path.exists(candidate):
+            font_path = candidate
+            break
+    if font_path is None:
+        font_path = pygame.font.match_font("malgungothic,applegothic,nanumgothic,notosanscjkkr,notosanskr")
 
+    korean = font_path is not None
     big = pygame.font.Font(font_path, 56)
     mid = pygame.font.Font(font_path, 30)
     title_font = pygame.font.Font(font_path, 78)
@@ -419,6 +471,8 @@ async def main():
     btn_font = pygame.font.Font(font_path, 28)
     btn_font.set_bold(True)
     small = pygame.font.Font(font_path, 22)
+    tiny = pygame.font.Font(font_path, 16)
+    tiny.set_bold(True)
 
     def tr(ko, en):
         return ko if korean else en
@@ -441,6 +495,10 @@ async def main():
     show_ghost = True
     custom_row = 0
     menu_sel = 0
+
+    # 멀티터치 손가락 추적 딕셔너리 {finger_id: (px, py)}
+    active_fingers = {}
+    mouse_down = False
 
     def start_stage(idx, keep_progress=True):
         nonlocal stage, player, stage_frames, frame_t, rec
@@ -489,6 +547,12 @@ async def main():
             if event.type == pygame.QUIT:
                 running = False
 
+            # 멀티터치 이벤트 (모바일 브라우저 동시 터치 지원)
+            elif event.type in (pygame.FINGERDOWN, pygame.FINGERMOTION):
+                active_fingers[event.finger_id] = (int(event.x * W), int(event.y * H))
+            elif event.type == pygame.FINGERUP:
+                active_fingers.pop(event.finger_id, None)
+
             elif event.type == pygame.MOUSEMOTION:
                 if state == "menu":
                     for i, r in enumerate(menu_rects()):
@@ -499,7 +563,11 @@ async def main():
                         if r.collidepoint(event.pos):
                             custom_row = i
 
+            elif event.type == pygame.MOUSEBUTTONUP and event.button == 1:
+                mouse_down = False
+
             elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
+                mouse_down = True
                 if state == "menu":
                     for i, r in enumerate(menu_rects()):
                         if r.collidepoint(event.pos):
@@ -521,6 +589,16 @@ async def main():
                 elif state == "help":
                     if HELP_BACK.collidepoint(event.pos):
                         state = "menu"
+                elif state == "win":
+                    begin_game()
+                elif state == "play":
+                    if TOP_MENU_BTN.collidepoint(event.pos):
+                        state = "menu"
+                        active_fingers.clear()
+                    elif TOP_RESTART_BTN.collidepoint(event.pos):
+                        start_stage(stage_idx)
+                    elif TOP_GHOST_BTN.collidepoint(event.pos):
+                        show_ghost = not show_ghost
 
             elif event.type == pygame.KEYDOWN:
                 if event.key == pygame.K_ESCAPE:
@@ -566,13 +644,22 @@ async def main():
 
         keys = pygame.key.get_pressed()
 
+        # 현재 누르고 있는 모든 터치/마우스 좌표 수집
+        pointers = list(active_fingers.values())
+        if mouse_down:
+            pointers.append(pygame.mouse.get_pos())
+
+        t_left = any(TOUCH_LEFT.inflate(16, 16).collidepoint(pt) for pt in pointers)
+        t_right = any(TOUCH_RIGHT.inflate(16, 16).collidepoint(pt) for pt in pointers)
+        t_jump = any(TOUCH_JUMP.inflate(20, 20).collidepoint(pt) for pt in pointers)
+
         # ---------------- 업데이트
         if state == "play":
             frame_t += 1
             stage_frames += 1
             for p in stage.platforms:
                 p.update(frame_t)
-            player.update(keys, stage.platforms)
+            player.update(keys, stage.platforms, t_left, t_right, t_jump)
             rec.append((player.rect.x, player.rect.y))
 
             for i, cp in enumerate(stage.checkpoints):
@@ -649,6 +736,10 @@ async def main():
             if best_ghosts:
                 draw_text(screen, small, tr("고스트 ", "Ghost ") + ("ON" if show_ghost else "OFF") + " (G)", (W - 230, 38))
 
+            # 플레이 중일 때 모바일 터치 버튼 표시
+            if state == "play":
+                draw_touch_controls(screen, tiny, t_left, t_right, t_jump, show_ghost)
+
         if state == "menu":
             overlay = pygame.Surface((W, H), pygame.SRCALPHA)
             overlay.fill((0, 0, 0, 110))
@@ -662,8 +753,8 @@ async def main():
             draw_text(screen, mid, sub, (W // 2, 146), color=(190, 205, 230), center=True, shadow=False)
             for i, r in enumerate(menu_rects()):
                 draw_menu_button(screen, btn_font, r, tr(*MENU_ITEMS[i]), i == menu_sel)
-            draw_text(screen, small, tr("방향키(위/아래) 또는 마우스로 선택  |  Enter / 클릭으로 실행",
-                                        "Up/Down or mouse to select  |  Enter / click to confirm"),
+            draw_text(screen, small, tr("방향키 또는 터치/클릭으로 선택 및 실행",
+                                        "Arrow keys or Touch/Click to select & start"),
                       (W // 2, 495), color=(170, 185, 210), center=True, shadow=False)
 
         elif state == "help":
@@ -674,16 +765,16 @@ async def main():
             panel = pygame.Rect(170, 140, 560, 255)
             pygame.draw.rect(screen, (240, 244, 252), panel, border_radius=16)
             entries = [
-                (tr("이동", "Move"), tr("방향키 좌/우  또는  A D", "Left/Right  or  A D")),
-                (tr("점프", "Jump"), tr("Space  /  위쪽 방향키  /  W", "Space  /  Up  /  W")),
-                (tr("스테이지 다시 시작", "Restart stage"), "R"),
-                (tr("고스트 켜기/끄기", "Ghost on/off"), "G"),
-                (tr("메뉴로 나가기", "Back to menu"), "ESC"),
+                (tr("이동", "Move"), tr("방향키 좌/우, A D 또는 화면 하단 ◀ ▶", "Left/Right, A D or Touch ◀ ▶")),
+                (tr("점프", "Jump"), tr("Space, ↑, W 또는 화면 우측 JUMP", "Space, Up, W or Touch JUMP")),
+                (tr("스테이지 다시 시작", "Restart stage"), tr("R 또는 상단 RETRY 버튼", "R or Top RETRY button")),
+                (tr("고스트 켜기/끄기", "Ghost on/off"), tr("G 또는 상단 GHOST 버튼", "G or Top GHOST button")),
+                (tr("메뉴로 나가기", "Back to menu"), tr("ESC 또는 상단 MENU 버튼", "ESC or Top MENU button")),
             ]
             for i, (label, value) in enumerate(entries):
                 y = panel.y + 22 + i * 46
                 draw_text(screen, small, label, (panel.x + 30, y), color=(60, 70, 90), shadow=False)
-                draw_text(screen, small, value, (panel.x + 270, y), color=(59, 109, 240), shadow=False)
+                draw_text(screen, small, value, (panel.x + 250, y), color=(59, 109, 240), shadow=False)
             draw_button(screen, mid, HELP_BACK, tr("돌아가기", "Back"), True)
 
         elif state == "clear":
@@ -697,7 +788,7 @@ async def main():
             draw_text(screen, mid, tr("총 시간", "Total time") + f" {fmt_time(total_time)}    " + tr("죽은 횟수", "Deaths") + f" {deaths}", (W // 2, 240), center=True)
             if new_record:
                 draw_text(screen, mid, tr("새 기록!", "New record!"), (W // 2, 290), color=(255, 230, 90), center=True)
-            draw_text(screen, small, tr("Enter : 다시 하기    ESC : 종료", "Enter: play again    ESC: quit"), (W // 2, 360), center=True)
+            draw_text(screen, small, tr("화면 터치 또는 Enter : 다시 하기", "Tap screen or Enter: play again"), (W // 2, 360), center=True)
 
         if state == "custom":
             dim = pygame.Surface((W, H), pygame.SRCALPHA)
@@ -726,15 +817,15 @@ async def main():
                     pygame.draw.circle(screen, COLOR_LIST[look[2]][0], (box.right - 24, box.centery), 11)
             draw_button(screen, small, rects[3], tr("랜덤 꾸미기", "Random"), custom_row == 3)
             draw_button(screen, small, rects[4], tr("완료", "Done"), custom_row == 4)
-            draw_text(screen, small, tr("위/아래 : 선택    좌/우 : 변경    R : 랜덤    Enter : 확인",
-                                        "Up/Down: select    Left/Right: change    R: random    Enter: OK"),
+            draw_text(screen, small, tr("터치 또는 방향키로 선택/변경  |  완료 클릭 시 저장",
+                                        "Tap or Arrow keys to change  |  Tap Done to save"),
                       (W // 2, 498), center=True)
 
         pygame.display.flip()
-        await asyncio.sleep(0)  # [수정 2] 브라우저에 프레임 제어권 양보 (필수)
+        await asyncio.sleep(0)
 
     pygame.quit()
 
 
 if __name__ == "__main__":
-    asyncio.run(main())  # [수정 3] 비동기 이벤트 루프 실행
+    asyncio.run(main())
