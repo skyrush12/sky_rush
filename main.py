@@ -407,7 +407,7 @@ async def main():
     clock = pygame.time.Clock()
 
     # 저장소에 올린 font.ttf를 먼저 찾고, 없으면 PC 기본 한글 폰트 탐색
-    font_path = "font.ttf" if os.path.exists("NanumSquareRoundR.ttf") else pygame.font.match_font(
+    font_path = "NanumSquareRoundR.ttf" if os.path.exists("NanumSquareRoundR.ttf") else pygame.font.match_font(
         "malgungothic,applegothic,nanumgothic,notosanscjkkr,notosanskr"
     )
     korean = font_path is not None
