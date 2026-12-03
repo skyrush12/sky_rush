@@ -313,6 +313,98 @@ class Stage:
         self.width = max(p.rect.right for p in self.platforms) + 300
 
 
+# ----------------------------------------------------------------- 웹 브라우저 DOM 브릿지 (팝업 없이 캔버스 좌표 동기화)
+def get_js_window():
+    if sys.platform != "emscripten":
+        return None
+    try:
+        return __import__("js").window
+    except Exception:
+        return None
+
+
+def show_inline_nick_input(box_rect):
+    """게임 화면의 흰색 입력 박스(box_rect) 위치에 투명 HTML <input>을 정확히 겹쳐 팝업 없이 한글을 입력받는다."""
+    win = get_js_window()
+    if win is None:
+        return
+    # 순수 ASCII JS만 실행하여 WASM 문자열 인코딩 깨짐을 원천 차단
+    rx, ry, rw, rh = box_rect.x, box_rect.y, box_rect.width, box_rect.height
+    js_code = f"""
+    (function() {{
+        var old = document.getElementById('skyrush_nick');
+        if (old) old.remove();
+        var canvas = document.querySelector('canvas');
+        var inp = document.createElement('input');
+        inp.id = 'skyrush_nick';
+        inp.type = 'text';
+        inp.maxLength = 10;
+        inp.autocomplete = 'off';
+        inp.style.position = 'fixed';
+        inp.style.border = 'none';
+        inp.style.background = 'transparent';
+        inp.style.color = '#19233c';
+        inp.style.textAlign = 'center';
+        inp.style.fontWeight = 'bold';
+        inp.style.fontFamily = 'sans-serif';
+        inp.style.outline = 'none';
+        inp.style.zIndex = '999999';
+        inp.style.padding = '0';
+        inp.style.margin = '0';
+        function syncPos() {{
+            if (!canvas) return;
+            var r = canvas.getBoundingClientRect();
+            var sx = r.width / {W};
+            var sy = r.height / {H};
+            inp.style.left = (r.left + {rx} * sx) + 'px';
+            inp.style.top = (r.top + {ry} * sy) + 'px';
+            inp.style.width = ({rw} * sx) + 'px';
+            inp.style.height = ({rh} * sy) + 'px';
+            inp.style.fontSize = Math.max(14, Math.round(24 * sy)) + 'px';
+        }}
+        syncPos();
+        window._skyrush_sync = syncPos;
+        window.addEventListener('resize', syncPos);
+        document.body.appendChild(inp);
+        setTimeout(function() {{ inp.focus(); }}, 30);
+    }})();
+    """
+    win.eval(js_code)
+
+
+def get_inline_nick_value():
+    win = get_js_window()
+    if win is None:
+        return None
+    try:
+        doc = win.document
+        el = doc.getElementById("skyrush_nick")
+        if el:
+            return str(el.value).strip()[:10]
+    except Exception:
+        pass
+    return ""
+
+
+def hide_inline_nick_input():
+    win = get_js_window()
+    if win is None:
+        return
+    try:
+        win.eval("""
+        (function() {
+            if (window._skyrush_sync) {
+                window.removeEventListener('resize', window._skyrush_sync);
+                delete window._skyrush_sync;
+            }
+            var el = document.getElementById('skyrush_nick');
+            if (el) el.remove();
+        })();
+        """)
+    except Exception:
+        pass
+
+
 # ----------------------------------------------------------------- 저장 & 비동기 실시간 DB 유틸
 def load_data():
     try:
@@ -349,57 +441,52 @@ def save_data(seconds, ghosts, look, ranks, nickname):
         pass
 
 
-def ask_nickname_prompt(current_nick, korean=True):
-    """웹 브라우저에서는 OS 기본 입력창(window.prompt)을 띄워 한글 자모 깨짐 없이 완성형 한글을 입력받는다."""
-    if sys.platform == "emscripten":
-        try:
-            import platform
-            msg = "랭킹에 등록할 닉네임을 입력하세요 (최대 10자):" if korean else "Enter nickname for ranking (max 10 chars):"
-            res = platform.window.prompt(msg, current_nick)
-            if res is not None:
-                return str(res).strip()[:10]
-        except Exception:
-            pass
-    return None
-
-
 async def http_json(url, method="GET", payload=None):
-    """웹(Pygbag)에서는 브라우저 XMLHttpRequest 비동기 폴링으로 절대 멈추지 않게 통신한다."""
-    if sys.platform == "emscripten":
-        import platform
-        win = platform.window
-        # JS 전역 임시 슬롯을 이용한 논블로킹 XHR 요청
-        req_id = f"_fb_req_{random.randint(100000, 999999)}"
-        body_js = json.dumps(json.dumps(payload, ensure_ascii=False)) if payload is not None else "null"
+    """웹(Pygbag)에서는 순수 ASCII JS fetch + Promise 콜백으로 절대 멈추지 않고 한글까지 안전하게 통신한다."""
+    win = get_js_window()
+    if win is not None:
+        req_id = f"_fb_{random.randint(100000, 999999)}"
+        # 한글이 포함된 JSON도 ASCII 이스케이프(\uXXXX)로 변환하여 JS eval 인코딩 오류 방지
+        body_str = json.dumps(payload, ensure_ascii=True) if payload is not None else ""
         js_code = f"""
         (function() {{
             window['{req_id}'] = {{ done: false, ok: false, text: '' }};
-            var xhr = new XMLHttpRequest();
-            xhr.open('{method}', {json.dumps(url)}, true);
-            xhr.setRequestHeader('Content-Type', 'application/json');
-            xhr.timeout = 5000;
-            xhr.onload = function() {{
-                window['{req_id}'].ok = (xhr.status >= 200 && xhr.status < 300);
-                window['{req_id}'].text = xhr.responseText || '';
-                window['{req_id}'].done = true;
-            }};
-            xhr.onerror = xhr.ontimeout = function() {{
-                window['{req_id}'].done = true;
-            }};
-            xhr.send({body_js});
+            var opts = {{ method: '{method}', headers: {{ 'Content-Type': 'application/json' }} }};
+            if ('{method}' !== 'GET') {{
+                opts.body = {json.dumps(body_str)};
+            }}
+            fetch({json.dumps(url)}, opts)
+                .then(function(r) {{
+                    window['{req_id}'].ok = r.ok;
+                    return r.text();
+                }})
+                .then(function(t) {{
+                    window['{req_id}'].text = t || '';
+                    window['{req_id}'].done = true;
+                }})
+                .catch(function() {{
+                    window['{req_id}'].done = true;
+                }});
         }})();
         """
         win.eval(js_code)
-        for _ in range(120):  # 최대 6초 대기 후 자동 탈출
+        for _ in range(80):  # 최대 4초 대기 후 즉시 탈출
             await asyncio.sleep(0.05)
-            if win.eval(f"Boolean(window['{req_id}'] && window['{req_id}'].done)"):
-                ok = win.eval(f"Boolean(window['{req_id}'].ok)")
-                text = str(win.eval(f"String(window['{req_id}'].text || '')"))
-                win.eval(f"delete window['{req_id}'];")
-                if ok and text and text != "null":
-                    return json.loads(text)
-                return None
-        win.eval(f"delete window['{req_id}'];")
+            try:
+                slot = getattr(win, req_id, None)
+                if slot is not None and bool(slot.done):
+                    ok = bool(slot.ok)
+                    text = str(slot.text or "")
+                    win.eval(f"delete window['{req_id}'];")
+                    if ok and text and text != "null":
+                        return json.loads(text)
+                    return None
+            except Exception:
+                pass
+        try:
+            win.eval(f"delete window['{req_id}'];")
+        except Exception:
+            pass
         return None
     else:
         data = json.dumps(payload, ensure_ascii=False).encode("utf-8") if payload is not None else None
@@ -410,7 +497,6 @@ async def http_json(url, method="GET", payload=None):
 
 
 async def submit_online_rank(name, time_sec, deaths):
-    """Firebase DB에 닉네임 기준으로 기록을 등록한다 (시간이 더 빠르거나, 같을 때 죽은 횟수가 적으면 갱신)."""
     if not FIREBASE_URL:
         return
     try:
@@ -432,7 +518,6 @@ async def submit_online_rank(name, time_sec, deaths):
 
 
 async def fetch_online_ranks():
-    """Firebase DB에서 전체 랭킹을 불러와 (클리어 시간, 죽은 횟수) 오름차순 상위 10개를 반환한다."""
     if not FIREBASE_URL:
         return None
     try:
@@ -518,8 +603,8 @@ MENU_ITEMS = [
 ]
 HELP_BACK = pygame.Rect(W // 2 - 110, 435, 220, 52)
 WIN_INPUT_BOX = pygame.Rect(W // 2 - 160, 290, 320, 48)
-WIN_SUBMIT_BTN = pygame.Rect(W // 2 - 165, 360, 155, 50)
-WIN_SKIP_BTN = pygame.Rect(W // 2 + 10, 360, 155, 50)
+WIN_SUBMIT_BTN = pygame.Rect(W // 2 - 165, 365, 155, 50)
+WIN_SKIP_BTN = pygame.Rect(W // 2 + 10, 365, 155, 50)
 
 
 def menu_rects():
@@ -615,6 +700,7 @@ async def main():
 
     active_fingers = {}
     mouse_down = False
+    is_web = get_js_window() is not None
 
     async def refresh_rankings():
         nonlocal display_ranks, loading_ranks
@@ -629,11 +715,15 @@ async def main():
             loading_ranks = False
 
     async def register_rank():
-        nonlocal rank_saved, submitting_rank
+        nonlocal rank_saved, submitting_rank, nickname
         if rank_saved or submitting_rank:
             return
         submitting_rank = True
         try:
+            if is_web:
+                html_val = get_inline_nick_value()
+                if html_val is not None:
+                    nickname = html_val
             clean_name = nickname.strip() or "PLAYER"
             entry = {"name": clean_name[:10], "time": round(total_time, 2), "deaths": deaths}
             local_ranks.append(entry)
@@ -664,6 +754,7 @@ async def main():
         stage_idx, deaths, total_time = 0, 0, 0.0
         new_record, rank_saved, submitting_rank = False, False, False
         run_ghosts = []
+        hide_inline_nick_input()
         pygame.key.stop_text_input()
         start_stage(0)
         state = "play"
@@ -693,6 +784,7 @@ async def main():
 
     async def handle_submit_and_view():
         await register_rank()
+        hide_inline_nick_input()
         pygame.key.stop_text_input()
         nonlocal state
         state = "rank"
@@ -746,17 +838,9 @@ async def main():
                     if HELP_BACK.collidepoint(event.pos):
                         state = "menu"
                 elif state == "win":
-                    if WIN_INPUT_BOX.collidepoint(event.pos) and not rank_saved:
-                        # 웹 환경에서는 브라우저 기본 입력창을 띄워 완성형 한글 입력 지원
-                        prompted = ask_nickname_prompt(nickname, korean)
-                        if prompted is not None:
-                            nickname = prompted
-                        else:
-                            pygame.key.start_text_input()
-                    elif WIN_SUBMIT_BTN.collidepoint(event.pos) and not submitting_rank:
+                    if WIN_SUBMIT_BTN.collidepoint(event.pos) and not submitting_rank:
                         asyncio.create_task(handle_submit_and_view())
                     elif WIN_SKIP_BTN.collidepoint(event.pos):
-                        pygame.key.stop_text_input()
                         begin_game()
                 elif state == "play":
                     if TOP_MENU_BTN.collidepoint(event.pos):
@@ -767,14 +851,13 @@ async def main():
                     elif TOP_GHOST_BTN.collidepoint(event.pos):
                         show_ghost = not show_ghost
 
-            # 데스크톱 로컬 실행 시 직접 타이핑 지원
-            elif event.type == pygame.TEXTINPUT and state == "win" and not rank_saved:
-                if sys.platform != "emscripten" and len(nickname) < 10 and event.text.isprintable():
+            elif event.type == pygame.TEXTINPUT and state == "win" and not rank_saved and not is_web:
+                if len(nickname) < 10 and event.text.isprintable():
                     nickname += event.text
 
             elif event.type == pygame.KEYDOWN:
                 if state == "win":
-                    if event.key == pygame.K_BACKSPACE and not rank_saved:
+                    if event.key == pygame.K_BACKSPACE and not rank_saved and not is_web:
                         nickname = nickname[:-1]
                     elif event.key == pygame.K_RETURN and not submitting_rank:
                         if not rank_saved:
@@ -782,6 +865,7 @@ async def main():
                         else:
                             begin_game()
                     elif event.key == pygame.K_ESCAPE:
+                        hide_inline_nick_input()
                         pygame.key.stop_text_input()
                         state = "menu"
                 elif event.key == pygame.K_ESCAPE:
@@ -860,10 +944,8 @@ async def main():
                         save_data(best, best_ghosts, look, local_ranks, nickname)
                         new_record = True
                     state = "win"
-                    # 웹 환경에서는 클리어 직후 OS 입력창을 열어 완성형 한글 닉네임 입력 유도
-                    prompted = ask_nickname_prompt(nickname, korean)
-                    if prompted is not None:
-                        nickname = prompted
+                    if is_web:
+                        show_inline_nick_input(WIN_INPUT_BOX)
                     else:
                         pygame.key.start_text_input()
                 else:
@@ -1010,14 +1092,23 @@ async def main():
             if new_record:
                 draw_text(screen, mid, tr("★ 최고 기록 경신! ★", "★ NEW RECORD! ★"), (W // 2, 210), color=(255, 230, 90), center=True)
 
-            draw_text(screen, small, tr("아래 흰색 칸을 터치/클릭해 닉네임을 입력하세요 (최대 10자)", "Tap/Click the box below to enter nickname (max 10 chars)"),
-                      (W // 2, 265), color=(215, 230, 255), center=True)
+            draw_text(screen, small, tr("아래 입력칸을 터치해 닉네임을 입력하세요 (최대 10자)", "Tap box below to enter nickname (max 10 chars)"),
+                      (W // 2, 260), color=(215, 230, 255), center=True)
+
+            # 게임 UI 디자인의 흰색 둥근 입력 박스 (웹에서는 이 위에 투명 HTML input이 정확히 겹쳐짐)
             pygame.draw.rect(screen, (255, 255, 255), WIN_INPUT_BOX, border_radius=12)
             pygame.draw.rect(screen, (247, 172, 28), WIN_INPUT_BOX, 3, border_radius=12)
 
-            shown_nick = nickname if nickname else tr("터치하여 닉네임 입력", "Tap to enter name")
-            nick_col = (25, 35, 60) if nickname else (150, 160, 180)
-            draw_text(screen, mid, shown_nick, WIN_INPUT_BOX.center, color=nick_col, center=True, shadow=False)
+            if is_web:
+                cur_val = get_inline_nick_value()
+                if not cur_val:
+                    draw_text(screen, small, tr("여기에 닉네임 입력...", "Enter nickname..."),
+                              WIN_INPUT_BOX.center, color=(160, 170, 190), center=True, shadow=False)
+            else:
+                cursor = "|" if (pygame.time.get_ticks() // 500) % 2 == 0 else ""
+                shown_nick = (nickname + cursor) if nickname else (tr("닉네임 입력...", "Type name...") if not cursor else cursor)
+                nick_col = (25, 35, 60) if nickname else (150, 160, 180)
+                draw_text(screen, mid, shown_nick, WIN_INPUT_BOX.center, color=nick_col, center=True, shadow=False)
 
             btn_label = tr("저장 중...", "Saving...") if submitting_rank else tr("랭킹 등록", "Submit")
             draw_menu_button(screen, btn_font, WIN_SUBMIT_BTN, btn_label, True)
