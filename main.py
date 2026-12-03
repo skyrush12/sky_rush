@@ -366,6 +366,9 @@ def show_inline_nick_input(box_rect):
         window._skyrush_sync = syncPos;
         window.addEventListener('resize', syncPos);
         document.body.appendChild(inp);
+        ['keydown', 'keyup', 'keypress', 'input'].forEach(function(ev) {{
+            inp.addEventListener(ev, function(e) {{ e.stopPropagation(); }});
+        }});
         setTimeout(function() {{ inp.focus(); }}, 30);
     }})();
     """
